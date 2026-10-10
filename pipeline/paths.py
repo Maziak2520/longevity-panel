@@ -5,9 +5,15 @@ from dataclasses import dataclass
 
 
 def resolve_path(template: str) -> Path:
-    case_base = os.environ.get("CASE_BASE_DIR", str(Path.home() / "C.A.S.E."))
-    resolved = template.replace("${CASE_BASE_DIR}", case_base)
-    return Path(resolved).expanduser()
+    if "${CASE_BASE_DIR}" in template:
+        case_base = os.environ.get("CASE_BASE_DIR", "").strip()
+        if not case_base:
+            raise ValueError("CASE_BASE_DIR must explicitly identify the destination")
+        template = template.replace("${CASE_BASE_DIR}", case_base)
+    path = Path(template).expanduser()
+    if not path.is_absolute() or "${" in template or ".." in path.parts:
+        raise ValueError("Destination must be an absolute path without unresolved variables or '..'")
+    return path
 
 
 @dataclass
@@ -62,11 +68,23 @@ class AppPaths:
 
 
 def startup_check(paths: AppPaths) -> None:
-    for d in [
+    directories = [
         paths.transcripts_root,
         paths.claims_root,
         paths.index_dir,
         paths.skill_output,
         paths.skill_references_dir,
-    ]:
-        d.mkdir(parents=True, exist_ok=True)
+    ]
+    # Validate every destination before creating any directory.
+    for directory in directories:
+        if not directory.is_absolute() or ".." in directory.parts:
+            raise ValueError("Destination must be an absolute path without '..'")
+        if any(p.is_symlink() for p in (directory, *directory.parents)):
+            raise ValueError("Symlink destinations require verified storage; refusing writes")
+    expected = resolve_path("${CASE_BASE_DIR}/Family/Health/Longevity/Health-Panel")
+    if (paths.knowledge_store != expected
+            or paths.skill_output != expected / ".claude/skills/health-panel"):
+        raise ValueError("Unverified destination: paths must match the explicit CASE_BASE_DIR corpus")
+    # Path binding only; installed host/bind identity still needs operational verification.
+    for directory in directories:
+        directory.mkdir(parents=True, exist_ok=True)

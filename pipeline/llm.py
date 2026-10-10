@@ -1,9 +1,4 @@
-"""Provider seam: route both LLM call sites to subscription-backed CLIs (ADR 0003).
-
-Model ids are `cli/<provider>[:<model>]`; dispatch is by prefix, the work lives in
-pipeline.cli_providers. Signatures are unchanged so extractor.py / compiler.py /
-scripts are untouched.
-"""
+"""LLM seam for the exact cli/openai-codex:gpt-6.1-sol Pi route."""
 from __future__ import annotations
 from typing import TypeVar
 
@@ -23,6 +18,6 @@ def structured_extract(model: str, system: str, user: str, response_model: type[
 
 
 def complete_text(model: str, prompt: str, max_tokens: int, system: str | None = None) -> str:
-    """Freeform text completion across CLI providers (used by the build compiler)."""
+    """Freeform text completion for the build compiler."""
     provider, cli_model = parse_model_id(model)
     return run_freeform(provider, cli_model, prompt, max_tokens, system)

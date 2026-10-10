@@ -101,11 +101,7 @@ def compile_topic_markdown(
     map_chunk_size: int = 100,
     map_model: str | None = None,
 ) -> str:
-    # The map phase makes one call per chunk (the bulk of the calls) and only
-    # produces intermediate per-expert bullets, so it runs on the cheaper
-    # `map_model` (e.g. haiku). The final reduce — and the small-topic direct
-    # compile — stay on `model` (e.g. sonnet) for output quality. Defaults to
-    # `model` for both when `map_model` is not given (backwards compatible).
+    # Omitted map_model uses the direct/reduce model; dispatch validates both.
     reduce_model = model
     map_model = map_model or model
     topic_title = topic.replace("_", " ").replace("-", " ").title()

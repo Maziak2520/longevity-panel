@@ -14,29 +14,30 @@ class _R(BaseModel):
 def test_structured_extract_parses_and_delegates():
     with patch("pipeline.llm.structured_via_cli", return_value=_R(x=1)) as m:
         out = llm.structured_extract(
-            "cli/claude:claude-haiku-4-5-20251001", "sys", "usr", _R, 256)
+            "cli/openai-codex:gpt-6.1-sol", "sys", "usr", _R, 256)
     assert out.x == 1
     m.assert_called_once_with(
-        "claude", "claude-haiku-4-5-20251001", "sys", "usr", _R, 256)
+        "openai-codex", "gpt-6.1-sol", "sys", "usr", _R, 256)
 
 
-def test_structured_extract_provider_only():
-    with patch("pipeline.llm.structured_via_cli", return_value=_R(x=2)) as m:
-        llm.structured_extract("cli/claude", "sys", "usr", _R, 256)
-    m.assert_called_once_with("claude", None, "sys", "usr", _R, 256)
+def test_structured_extract_requires_exact_model():
+    with patch("pipeline.llm.structured_via_cli") as m:
+        with pytest.raises(ProviderError):
+            llm.structured_extract("cli/openai-codex", "sys", "usr", _R, 256)
+    m.assert_not_called()
 
 
 def test_complete_text_parses_and_delegates():
     with patch("pipeline.llm.run_freeform", return_value="hi") as m:
-        out = llm.complete_text("cli/claude:claude-sonnet-4-6", "prompt", 512, system="s")
+        out = llm.complete_text("cli/openai-codex:gpt-6.1-sol", "prompt", 512, system="s")
     assert out == "hi"
-    m.assert_called_once_with("claude", "claude-sonnet-4-6", "prompt", 512, "s")
+    m.assert_called_once_with("openai-codex", "gpt-6.1-sol", "prompt", 512, "s")
 
 
 def test_complete_text_default_system():
     with patch("pipeline.llm.run_freeform", return_value="ok") as m:
-        llm.complete_text("cli/gemini", "p", 128)
-    m.assert_called_once_with("gemini", None, "p", 128, None)
+        llm.complete_text("cli/openai-codex:gpt-6.1-sol", "p", 128)
+    m.assert_called_once_with("openai-codex", "gpt-6.1-sol", "p", 128, None)
 
 
 def test_rejects_non_cli_model():

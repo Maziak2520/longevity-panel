@@ -1,10 +1,7 @@
-"""Subscription-backed CLI providers (ADR 0003).
+"""Isolated Pi completions for cli/openai-codex:gpt-6.1-sol.
 
-Each provider is an agentic CLI run in headless mode, authenticated by the user's
-subscription (OAuth), not a metered API key. `pipeline/llm.py` dispatches here on a
-`cli/<provider>[:<model>]` model id. Structured output is prompt-enforced with a
-validate+repair loop; truncation re-raises instructor's IncompleteOutputException so
-the existing extractor split fallback still works.
+Transport and credential provenance require separate installed-runtime verification.
+Structured output retains schema repair and the extractor's truncation split fallback.
 """
 from __future__ import annotations
 import json
@@ -15,7 +12,8 @@ import shutil
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, TypeVar
 
 from instructor.core import IncompleteOutputException
@@ -26,17 +24,12 @@ T = TypeVar("T", bound=BaseModel)
 
 _SETTINGS = {"timeout_s": 180, "max_retries": 3}
 _MAX_RATE_RETRIES = 4
+PROVIDER = "openai-codex"
+MODEL = "gpt-6.1-sol"
+MODEL_ID = f"cli/{PROVIDER}:{MODEL}"
 _NEUTRAL_CWD = tempfile.gettempdir()
 
-# Env vars that would flip an agentic CLI from subscription OAuth to metered API
-# mode. Scrubbed from every CLI subprocess so ADR 0003's subscription auth holds
-# even when a stale .env (loaded via load_dotenv) sets gateway credentials.
-_SCRUB_ENV = (
-    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-    "OPENAI_API_KEY", "OPENAI_BASE_URL",
-    "GEMINI_API_KEY", "GOOGLE_API_KEY",
-    "XAI_API_KEY", "GROK_API_KEY",
-)
+_ENV_ALLOWLIST = ("HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP", "TZ")
 
 
 class ProviderError(RuntimeError):
@@ -55,14 +48,10 @@ def configure(timeout_s: int | None = None, max_retries: int | None = None) -> N
 
 
 def parse_model_id(model_id: str) -> tuple[str, str | None]:
-    """'cli/claude:claude-haiku-4-5' -> ('claude', 'claude-haiku-4-5')."""
-    if not model_id.startswith("cli/"):
-        raise ProviderError(
-            f"Unsupported model id {model_id!r}. Use 'cli/<provider>[:<model>]' "
-            "(subscription CLI). The Cloudflare 'direct/' path is not implemented."
-        )
-    provider, _, model = model_id[len("cli/"):].partition(":")
-    return provider, (model or None)
+    """Reject alternate, legacy, omitted or fuzzy models before dispatch."""
+    if model_id != MODEL_ID:
+        raise ProviderError(f"Only {MODEL_ID} is permitted")
+    return PROVIDER, MODEL
 
 
 _RATE_RE = re.compile(
@@ -76,6 +65,31 @@ def _is_rate_limit(msg: str) -> bool:
     return bool(_RATE_RE.search(msg or ""))
 
 
+def _validate_agent_config() -> None:
+    """Reject unreviewed global resources and stored non-OAuth routes.
+
+    Missing credentials remain Pi's readiness error; this is not provenance proof.
+    """
+    agent = Path.home() / ".pi/agent"
+    if any(p.is_symlink() for p in (agent, *agent.parents)):
+        raise ProviderError("Unverified Pi configuration symlink")
+    for name in ("models.json", "settings.json", "SYSTEM.md", "APPEND_SYSTEM.md"):
+        path = agent / name
+        if path.exists() or path.is_symlink():
+            raise ProviderError("Unreviewed global Pi configuration; completion refused")
+    auth = agent / "auth.json"
+    if auth.is_symlink():
+        raise ProviderError("Unverified Pi credential symlink")
+    if auth.exists():
+        try:
+            data = json.loads(auth.read_text())
+            credential = data.get(PROVIDER) if isinstance(data, dict) else None
+            if not isinstance(credential, dict) or credential.get("type") != "oauth":
+                raise ProviderError("Subscription OAuth credential required")
+        except (OSError, ValueError):
+            raise ProviderError("Invalid Pi credential configuration") from None
+
+
 @dataclass
 class ProviderAdapter:
     name: str
@@ -87,6 +101,10 @@ class ProviderAdapter:
     cwd: str | None = None
 
     def run(self, system: str | None, user: str, model: str | None, timeout: int) -> str:
+        if self.name == PROVIDER:
+            parse_model_id(f"cli/{PROVIDER}:{model or ''}")
+            _validate_agent_config()
+            system = system or "Complete the supplied task. Do not use external resources."
         argv = [self.binary, *self.flags]
         if model and self.model_flag:
             argv += [self.model_flag, model]
@@ -95,7 +113,7 @@ class ProviderAdapter:
             stdin = user
         else:
             stdin = f"{system}\n\n{user}" if system else user
-        env = {k: v for k, v in os.environ.items() if k not in _SCRUB_ENV}
+        env = {k: os.environ[k] for k in _ENV_ALLOWLIST if k in os.environ}
         try:
             proc = subprocess.run(
                 argv, input=stdin, capture_output=True, text=True,
@@ -105,82 +123,31 @@ class ProviderAdapter:
             raise ProviderError(f"{self.name} timed out after {timeout}s") from exc
         if proc.returncode == 0:
             return self.parse(proc.stdout)
-        # Non-zero exit: some CLIs (e.g. claude) return a non-zero code from an
-        # unrelated environment hook even when the completion succeeded. Trust a
-        # valid, non-empty parsed payload over the exit code; only treat it as a
-        # real failure when no usable output came back.
-        try:
-            rescued = self.parse(proc.stdout)
-        except Exception:
-            rescued = None
-        if rescued:
-            return rescued
-        msg = (proc.stderr or proc.stdout or "").strip()
-        if _is_rate_limit(msg):
-            raise RateLimited(msg)
-        raise ProviderError(f"{self.name} exited {proc.returncode}: {msg[:500]}")
-
-
-def _parse_claude(stdout: str) -> str:
-    obj = json.loads(stdout)
-    if obj.get("is_error"):
-        msg = str(obj.get("result", ""))
-        # Claude returns rate/session limits as an is_error envelope (often with
-        # exit 0), e.g. api_error_status 429 + "You've hit your session limit ·
-        # resets 8:50am". Classify these as RateLimited so backoff/telemetry treat
-        # them as throttling, not a generic failure.
-        if obj.get("api_error_status") == 429 or _is_rate_limit(msg):
-            raise RateLimited(msg or "claude api_error_status=429")
-        raise ProviderError(f"claude error: {msg[:300]}")
-    return obj.get("result", "") or ""
-
-
-def _parse_gemini(stdout: str) -> str:
-    obj = json.loads(stdout)
-    return obj.get("response", "") or ""
+        if _is_rate_limit(proc.stderr) or _is_rate_limit(proc.stdout):
+            raise RateLimited(f"{self.name} rate-limited (exit {proc.returncode})")
+        raise ProviderError(f"{self.name} exited {proc.returncode}")
 
 
 def _parse_raw(stdout: str) -> str:
-    return stdout.strip()
+    text = stdout.strip()
+    if not text:
+        raise ProviderError("Empty CLI completion")
+    return text
 
 
-# claude runs in a neutral cwd with tools effectively unusable in headless -p mode,
-# so it behaves as a pure completion (validated live: is_error=false, no tool use,
-# permission_denials=[], clean JSON on stdout). See ADR 0003 "Validation (live)".
-# Flags that turn `claude` into a lean, pure-completion engine for these
-# non-interactive calls (all keep subscription OAuth, unlike --bare which forces
-# API-key auth):
-#   --settings disableAllHooks : skip the user's global Claude Code hooks (the
-#     C.A.S.E. SessionStart/SessionEnd git-sync) — unwanted and slow here. Passed
-#     as two argv elements so subprocess sends the JSON verbatim.
-#   --tools ""                 : load no built-in tool schemas. We only want text
-#     out, never agentic actions — this cuts the cached per-call context from ~17k
-#     to ~2.4k tokens (measured), the tool definitions being the bulk. The value
-#     must be an explicit "" (the flag is a required variadic — a bare `--tools`
-#     errors "argument missing" when it lands last, e.g. the auth probe).
-#   --strict-mcp-config        : ignore all globally-configured MCP servers, so no
-#     MCP tool schemas can leak in (cheap insurance; negligible here).
 REGISTRY: dict[str, ProviderAdapter] = {
-    "claude": ProviderAdapter(
-        "claude", "claude",
-        ["-p", "--output-format", "json", "--settings", '{"disableAllHooks": true}',
-         "--strict-mcp-config", "--tools", ""],
-        "--model", "--system-prompt",
-        _parse_claude, cwd=_NEUTRAL_CWD,
-    ),
-    "gemini": ProviderAdapter(
-        "gemini", "gemini", ["-o", "json"], "-m", None, _parse_gemini,
-    ),
-    "codex": ProviderAdapter(
-        "codex", "codex", ["exec"], "-m", None, _parse_raw,
-    ),
-    "grok": ProviderAdapter(
-        "grok", "grok", [], None, None, _parse_raw,
+    PROVIDER: ProviderAdapter(
+        PROVIDER, "pi",
+        ["--print", "--provider", PROVIDER, "--no-tools", "--no-extensions",
+         "--no-skills", "--no-prompt-templates", "--no-context-files",
+         "--no-session", "--no-approve", "--offline"],
+        "--model", "--system-prompt", _parse_raw, cwd=_NEUTRAL_CWD,
     ),
 }
 
 
-def _adapter(provider: str) -> ProviderAdapter:
+def _adapter(provider: str, model: str | None) -> ProviderAdapter:
+    parse_model_id(f"cli/{provider}:{model or ''}")
     try:
         return REGISTRY[provider]
     except KeyError:
@@ -196,11 +163,10 @@ def _run_with_backoff(adapter: ProviderAdapter, system: str | None,
     for i in range(_MAX_RATE_RETRIES):
         try:
             return adapter.run(system, user, model, timeout)
-        except RateLimited as exc:
+        except RateLimited:
             if i == _MAX_RATE_RETRIES - 1:
                 raise
-            log.warning("%s rate-limited; backing off %ss (%s)",
-                        adapter.name, delay, str(exc)[:120])
+            log.warning("%s rate-limited; backing off %ss", adapter.name, delay)
             time.sleep(delay)
             delay = min(delay * 2, 600)
     raise ProviderError(f"{adapter.name}: rate-limit retries exhausted")
@@ -278,7 +244,7 @@ def structured_via_cli(provider: str, model: str | None, system: str | None,
     so extract_claims_splitting can halve the chunk. max_output_tokens is accepted
     for signature compatibility but the CLIs manage their own output length.
     """
-    adapter = _adapter(provider)
+    adapter = _adapter(provider, model)
     schema = json.dumps(response_model.model_json_schema())
     instruction = (
         "\n\nReturn ONLY a single JSON object matching this schema. "
@@ -301,7 +267,7 @@ def structured_via_cli(provider: str, model: str | None, system: str | None,
             )
     raise ProviderError(
         f"{provider} structured output failed after "
-        f"{_SETTINGS['max_retries']} attempts: {last_err}"
+        f"{_SETTINGS['max_retries']} attempts ({type(last_err).__name__})"
     )
 
 
@@ -309,7 +275,7 @@ def run_freeform(provider: str, model: str | None, prompt: str,
                  max_tokens: int, system: str | None = None) -> str:
     """Freeform text completion (build path). max_tokens accepted for signature
     compatibility; the CLI manages output length."""
-    return _run_with_backoff(_adapter(provider), system, prompt, model)
+    return _run_with_backoff(_adapter(provider, model), system, prompt, model)
 
 
 def providers_for(model_ids) -> set[str]:
@@ -325,19 +291,17 @@ def ensure_cli_ready(provider: str, providers_cfg) -> None:
             f"Provider '{provider}' is referenced by a model id but not enabled in "
             f"config/settings.yaml (providers.{provider}.enabled: true)."
         )
-    adapter = _adapter(provider)
+    adapter = _adapter(provider, MODEL)
     if shutil.which(adapter.binary) is None:
         raise SystemExit(
-            f"CLI '{adapter.binary}' not found on PATH. Install it and run "
-            f"`{adapter.binary} login`."
+            f"CLI '{adapter.binary}' not found on PATH; owner must provision Pi "
+            "and its subscription login."
         )
     try:
-        adapter.run(None, "Reply with the single word ok.", None,
+        adapter.run(None, "Reply with the single word ok.", MODEL,
                     min(60, _SETTINGS["timeout_s"]))
-    except RateLimited:
-        return  # reachable + authed, just throttled
     except Exception as exc:
         raise SystemExit(
-            f"CLI '{adapter.binary}' is installed but not ready (auth?): {exc}. "
-            f"Try `{adapter.binary} login`."
-        )
+            f"CLI '{adapter.binary}' is not ready ({type(exc).__name__}); "
+            "owner must check subscription authentication/quota."
+        ) from None

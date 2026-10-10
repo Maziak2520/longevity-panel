@@ -37,16 +37,16 @@ CONFIG_DIR = Path(__file__).parent.parent / "config"
 @click.option("--force", is_flag=True, default=False, help="Recompile every topic, ignoring the unchanged-since-last-build cache")
 def main(no_push: bool, only_topic: str | None, force: bool) -> None:
     config = load_config(CONFIG_DIR)
-    cli_providers.configure(config.api.cli_timeout_s, config.extraction.max_retries)
-    for provider in cli_providers.providers_for(
-        [config.extraction.build_model, config.extraction.build_map_model]
-    ):
-        cli_providers.ensure_cli_ready(provider, config.providers)
     paths = AppPaths(
         knowledge_store=resolve_path(config.paths.knowledge_store),
         skill_output=resolve_path(config.paths.skill_output),
     )
     startup_check(paths)
+    cli_providers.configure(config.api.cli_timeout_s, config.extraction.max_retries)
+    for provider in cli_providers.providers_for(
+        [config.extraction.build_model, config.extraction.build_map_model]
+    ):
+        cli_providers.ensure_cli_ready(provider, config.providers)
     today = date.today().isoformat()
 
     all_claims = []
@@ -63,9 +63,7 @@ def main(no_push: bool, only_topic: str | None, force: bool) -> None:
             raise click.ClickException(f"Topic '{only_topic}' not found in claims (available: {all_topics})")
     topic_summaries = []
 
-    # Only recompile topics whose claims changed since the last build (unless
-    # --force). Sonnet summarisation is the dominant cost, so skipping unchanged
-    # topics keeps the weekly build well within the Max subscription rate window.
+    # Recompile only changed topics unless --force was requested.
     build_state = load_build_state(paths.build_state_file)
 
     for topic, claims in grouped.items():
@@ -100,7 +98,9 @@ def main(no_push: bool, only_topic: str | None, force: bool) -> None:
                 last_updated=today,
             ))
         except Exception as exc:
-            click.echo(f"  FAIL {topic}: {exc}")
+            raise click.ClickException(
+                f"Topic compilation failed ({type(exc).__name__}); build stopped without publication"
+            ) from None
 
     save_build_state(paths.build_state_file, build_state)
 
@@ -118,11 +118,7 @@ def main(no_push: bool, only_topic: str | None, force: bool) -> None:
     if no_push:
         click.echo("Git publish skipped (--no-push)")
     else:
-        try:
-            status = git_publish(paths.skill_output, today)
-            click.echo(f"Git: {status}")
-        except RuntimeError as exc:
-            click.echo(f"Git publish failed: {exc}", err=True)
+        click.echo("Git publish disabled: production identity and writer protocol are not authorized")
 
 
 if __name__ == "__main__":

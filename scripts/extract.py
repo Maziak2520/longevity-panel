@@ -29,15 +29,15 @@ CONFIG_DIR = Path(__file__).parent.parent / "config"
 @click.option("--limit", default=None, type=int, help="Max transcripts to process")
 def main(limit: int | None) -> None:
     config = load_config(CONFIG_DIR)
-    cli_providers.configure(config.api.cli_timeout_s, config.extraction.max_retries)
-    for provider in cli_providers.providers_for([config.extraction.model]):
-        cli_providers.ensure_cli_ready(provider, config.providers)
     extract_limit = limit or config.api.extract_limit
     paths = AppPaths(
         knowledge_store=resolve_path(config.paths.knowledge_store),
         skill_output=resolve_path(config.paths.skill_output),
     )
     startup_check(paths)
+    cli_providers.configure(config.api.cli_timeout_s, config.extraction.max_retries)
+    for provider in cli_providers.providers_for([config.extraction.model]):
+        cli_providers.ensure_cli_ready(provider, config.providers)
     state = StateManager(paths.index_dir)
     valid_topics = list(config.topics.keys())
 

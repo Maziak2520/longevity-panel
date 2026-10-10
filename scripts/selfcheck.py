@@ -23,19 +23,22 @@ def main() -> None:
     cli_providers.configure(config.api.cli_timeout_s, config.extraction.max_retries)
     enabled = [p for p, c in config.providers.items() if c.enabled]
     if not enabled:
-        print("No providers enabled in config/settings.yaml.")
-        return
+        raise SystemExit("No providers enabled in config/settings.yaml.")
+    failures = 0
     for provider in enabled:
         try:
             cli_providers.ensure_cli_ready(provider, config.providers)
-            text = cli_providers.run_freeform(provider, None, "Reply with the word: pong", 16)
+            text = cli_providers.run_freeform(provider, cli_providers.MODEL, "Reply with the word: pong", 16)
             res = cli_providers.structured_via_cli(
-                provider, None, "You output JSON.",
+                provider, cli_providers.MODEL, "You output JSON.",
                 'Return {"ok": true}', Ping, 64,
             )
             print(f"OK  {provider}: text={text.strip()[:40]!r} structured={res}")
-        except Exception as exc:  # noqa: BLE001 - report-only smoke tool
-            print(f"ERR {provider}: {exc}")
+        except (Exception, SystemExit) as exc:
+            failures += 1
+            print(f"ERR {provider}: {type(exc).__name__}")
+    if failures:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

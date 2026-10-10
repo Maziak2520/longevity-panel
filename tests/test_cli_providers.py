@@ -1,23 +1,32 @@
+import json
+import subprocess
+from pathlib import Path
+from unittest.mock import Mock
+
 import pytest
+from pydantic import BaseModel
+from instructor.core import IncompleteOutputException
+
 from pipeline import cli_providers as cp
+from pipeline.config import ProviderConfig
 
 
-def test_parse_model_id_provider_only():
-    assert cp.parse_model_id("cli/claude") == ("claude", None)
+@pytest.fixture(autouse=True)
+def sandbox_home(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
 
 
 def test_parse_model_id_with_model():
-    assert cp.parse_model_id("cli/claude:claude-haiku-4-5-20251001") == (
-        "claude", "claude-haiku-4-5-20251001")
+    assert cp.parse_model_id(cp.MODEL_ID) == (cp.PROVIDER, cp.MODEL)
 
 
-def test_parse_model_id_rejects_non_cli():
+@pytest.mark.parametrize("model", [
+    "cli/openai-codex", "cli/openai-codex:gpt-6.1", "cli/codex:gpt-6.1-sol",
+    "cli/claude:claude-haiku-4-5", "cli/gemini", "openai/gpt-6.1-sol",
+])
+def test_parse_model_id_rejects_other_routes(model):
     with pytest.raises(cp.ProviderError):
-        cp.parse_model_id("openai/gpt-5.6-luna")
-
-
-from pydantic import BaseModel
-from instructor.core import IncompleteOutputException
+        cp.parse_model_id(model)
 
 
 class _Item(BaseModel):
@@ -29,13 +38,13 @@ class _Resp(BaseModel):
 
 
 class FakeAdapter:
-    """Stand-in for a CLI: returns queued strings (or raises queued exceptions)."""
-    def __init__(self, name, outputs):
-        self.name = name
+    def __init__(self, outputs):
+        self.name = cp.PROVIDER
         self.outputs = list(outputs)
         self.calls = 0
 
     def run(self, system, user, model, timeout):
+        assert model == cp.MODEL
         out = self.outputs[min(self.calls, len(self.outputs) - 1)]
         self.calls += 1
         if isinstance(out, Exception):
@@ -44,236 +53,224 @@ class FakeAdapter:
 
 
 def _install(monkeypatch, outputs):
-    fake = FakeAdapter("claude", outputs)
-    monkeypatch.setitem(cp.REGISTRY, "claude", fake)
+    fake = FakeAdapter(outputs)
+    monkeypatch.setitem(cp.REGISTRY, cp.PROVIDER, fake)
     return fake
 
 
-def test_structured_happy(monkeypatch):
-    _install(monkeypatch, ['{"items": [{"a": 1}]}'])
-    out = cp.structured_via_cli("claude", None, "sys", "user", _Resp, 256)
-    assert out.items[0].a == 1
+def _structured():
+    return cp.structured_via_cli(cp.PROVIDER, cp.MODEL, "sys", "user", _Resp, 256)
 
 
-def test_structured_strips_fences(monkeypatch):
-    _install(monkeypatch, ['```json\n{"items": [{"a": 2}]}\n```'])
-    out = cp.structured_via_cli("claude", None, "sys", "user", _Resp, 256)
-    assert out.items[0].a == 2
-
-
-def test_structured_strips_prose(monkeypatch):
-    _install(monkeypatch, ['Sure! Here you go:\n{"items": [{"a": 3}]}'])
-    out = cp.structured_via_cli("claude", None, "sys", "user", _Resp, 256)
-    assert out.items[0].a == 3
+@pytest.mark.parametrize("text, expected", [
+    ('{"items": [{"a": 1}]}', 1),
+    ('```json\n{"items": [{"a": 2}]}\n```', 2),
+    ('Here you go:\n{"items": [{"a": 3}]}', 3),
+    ('{"items": [{"a": 5}]}\n\nNote: use {x} carefully.', 5),
+    ('{"items": [{"a": 6}]} oops }', 6),
+])
+def test_structured_parses_json_without_unneeded_repairs(monkeypatch, text, expected):
+    fake = _install(monkeypatch, [text])
+    assert _structured().items[0].a == expected
+    assert fake.calls == 1
 
 
 def test_structured_repairs_then_succeeds(monkeypatch):
     fake = _install(monkeypatch, ['{"items": "nope"}', '{"items": [{"a": 4}]}'])
-    out = cp.structured_via_cli("claude", None, "sys", "user", _Resp, 256)
-    assert out.items[0].a == 4
+    assert _structured().items[0].a == 4
     assert fake.calls == 2
 
 
 def test_structured_truncation_raises_incomplete(monkeypatch):
-    _install(monkeypatch, ['{"items": [{"a": 1}, {"a": 2}'])  # unterminated
+    _install(monkeypatch, ['{"items": [{"a": 1}, {"a": 2}'])
     with pytest.raises(IncompleteOutputException):
-        cp.structured_via_cli("claude", None, "sys", "user", _Resp, 256)
+        _structured()
 
 
 def test_structured_rate_limit_then_success(monkeypatch):
     monkeypatch.setattr(cp.time, "sleep", lambda *_: None)
-    _install(monkeypatch, [cp.RateLimited("rate limit"), '{"items": [{"a": 9}]}'])
-    out = cp.structured_via_cli("claude", None, "sys", "user", _Resp, 256)
-    assert out.items[0].a == 9
+    fake = _install(monkeypatch, [cp.RateLimited("rate limit"), '{"items": [{"a": 9}]}'])
+    assert _structured().items[0].a == 9
+    assert fake.calls == 2
 
 
-from pipeline.config import ProviderConfig
+def test_structured_exhausts_without_logging_payload(monkeypatch):
+    fake = _install(monkeypatch, ['{"items": "PRIVATE_SYNTHETIC_SENTINEL"}'])
+    with pytest.raises(cp.ProviderError) as error:
+        _structured()
+    assert "PRIVATE_SYNTHETIC_SENTINEL" not in str(error.value)
+    assert fake.calls == cp._SETTINGS["max_retries"]
 
 
 def test_run_freeform_returns_text(monkeypatch):
     _install(monkeypatch, ["hello world"])
-    assert cp.run_freeform("claude", None, "say hi", 32) == "hello world"
+    assert cp.run_freeform(cp.PROVIDER, cp.MODEL, "say hi", 32) == "hello world"
+
+
+@pytest.mark.parametrize("provider, model", [("codex", cp.MODEL), ("gemini", "other"),
+                                              (cp.PROVIDER, None), (cp.PROVIDER, "other")])
+def test_direct_helpers_also_reject_disallowed_routes(monkeypatch, provider, model):
+    transport = Mock()
+    monkeypatch.setattr(cp.subprocess, "run", transport)
+    with pytest.raises(cp.ProviderError):
+        cp.run_freeform(provider, model, "p", 10)
+    with pytest.raises(cp.ProviderError):
+        cp.structured_via_cli(provider, model, "s", "p", _Resp, 10)
+    transport.assert_not_called()
+
+
+@pytest.mark.parametrize("model", [None, "gpt-6.1", "gpt-6.1-sol:high"])
+def test_registered_adapter_rejects_missing_or_fuzzy_model(monkeypatch, model):
+    transport = Mock()
+    monkeypatch.setattr(cp.subprocess, "run", transport)
+    with pytest.raises(cp.ProviderError):
+        cp.REGISTRY[cp.PROVIDER].run(None, "p", model, 10)
+    transport.assert_not_called()
 
 
 def test_providers_for_dedupes():
-    got = cp.providers_for(["cli/claude:claude-sonnet-4-6", "cli/claude", "cli/gemini"])
-    assert got == {"claude", "gemini"}
+    assert cp.providers_for([cp.MODEL_ID, cp.MODEL_ID]) == {cp.PROVIDER}
 
 
 def test_ensure_cli_ready_rejects_disabled():
     with pytest.raises(SystemExit):
-        cp.ensure_cli_ready("claude", {"claude": ProviderConfig(enabled=False)})
-
-
-import subprocess as _subprocess
-
-
-def test_structured_strips_trailing_prose(monkeypatch):
-    fake = _install(monkeypatch, ['{"items": [{"a": 5}]}\n\nNote: use {x} carefully.'])
-    out = cp.structured_via_cli("claude", None, "sys", "user", _Resp, 256)
-    assert out.items[0].a == 5
-    assert fake.calls == 1  # no wasted repair iteration
-
-
-def test_structured_trailing_unbalanced_brace_not_truncation(monkeypatch):
-    # Extra stray '}' in trailing prose must NOT be read as truncation.
-    _install(monkeypatch, ['{"items": [{"a": 6}]} oops }'])
-    out = cp.structured_via_cli("claude", None, "sys", "user", _Resp, 256)
-    assert out.items[0].a == 6
-
-
-def test_structured_exhausts_and_raises(monkeypatch):
-    _install(monkeypatch, ['{"items": "bad"}'])  # balanced but wrong schema, forever
-    with pytest.raises(cp.ProviderError):
-        cp.structured_via_cli("claude", None, "sys", "user", _Resp, 256)
+        cp.ensure_cli_ready(cp.PROVIDER, {cp.PROVIDER: ProviderConfig(enabled=False)})
 
 
 def _fake_completed(returncode=0, stdout="", stderr=""):
-    return _subprocess.CompletedProcess(args=[], returncode=returncode,
-                                        stdout=stdout, stderr=stderr)
+    return subprocess.CompletedProcess([], returncode, stdout, stderr)
+
+
+def _adapter():
+    return cp.ProviderAdapter("synthetic", "pi", [], None, None, cp._parse_raw)
 
 
 def test_adapter_run_success(monkeypatch):
-    adapter = cp.ProviderAdapter("t", "tbin", [], None, None, cp._parse_raw)
     monkeypatch.setattr(cp.subprocess, "run", lambda *a, **k: _fake_completed(0, "hi\n"))
-    assert adapter.run(None, "u", None, 5) == "hi"
+    assert _adapter().run(None, "u", None, 5) == "hi"
+
+
+@pytest.mark.parametrize("stdout", ["", "plausible completion", "PRIVATE_SYNTHETIC_SENTINEL"])
+def test_adapter_never_rescues_nonzero_stdout(monkeypatch, stdout):
+    monkeypatch.setattr(cp.subprocess, "run",
+                        lambda *a, **k: _fake_completed(2, stdout, "PRIVATE_SYNTHETIC_SENTINEL"))
+    with pytest.raises(cp.ProviderError) as error:
+        _adapter().run(None, "u", None, 5)
+    assert "PRIVATE_SYNTHETIC_SENTINEL" not in str(error.value)
 
 
 def test_adapter_run_rate_limit(monkeypatch):
-    adapter = cp.ProviderAdapter("t", "tbin", [], None, None, cp._parse_raw)
     monkeypatch.setattr(cp.subprocess, "run",
                         lambda *a, **k: _fake_completed(1, "", "429 too many requests"))
     with pytest.raises(cp.RateLimited):
-        adapter.run(None, "u", None, 5)
-
-
-def test_adapter_run_generic_error(monkeypatch):
-    adapter = cp.ProviderAdapter("t", "tbin", [], None, None, cp._parse_raw)
-    monkeypatch.setattr(cp.subprocess, "run", lambda *a, **k: _fake_completed(2, "", "boom"))
-    with pytest.raises(cp.ProviderError):
-        adapter.run(None, "u", None, 5)
+        _adapter().run(None, "u", None, 5)
 
 
 def test_adapter_run_timeout(monkeypatch):
-    adapter = cp.ProviderAdapter("t", "tbin", [], None, None, cp._parse_raw)
-    def _raise(*a, **k):
-        raise cp.subprocess.TimeoutExpired(cmd="tbin", timeout=5)
-    monkeypatch.setattr(cp.subprocess, "run", _raise)
+    def timeout(*a, **k):
+        raise cp.subprocess.TimeoutExpired(cmd="pi", timeout=5)
+    monkeypatch.setattr(cp.subprocess, "run", timeout)
     with pytest.raises(cp.ProviderError):
-        adapter.run(None, "u", None, 5)
+        _adapter().run(None, "u", None, 5)
 
 
-def _claude_envelope(result, is_error=False):
-    import json as _json
-    return _json.dumps({"type": "result", "is_error": is_error, "result": result})
-
-
-def test_adapter_run_rescues_valid_payload_on_nonzero_exit(monkeypatch):
-    # claude exits 1 due to a failing SessionEnd hook, but stdout is a valid
-    # envelope — the completion succeeded and must be returned, not raised.
-    adapter = cp.ProviderAdapter("claude", "claude", [], None, None, cp._parse_claude)
-    monkeypatch.setattr(cp.subprocess, "run",
-                        lambda *a, **k: _fake_completed(1, _claude_envelope("pong"),
-                                                        "SessionEnd hook failed: Hook cancelled"))
-    assert adapter.run(None, "u", None, 5) == "pong"
-
-
-def test_adapter_run_nonzero_exit_empty_stdout_raises(monkeypatch):
-    # Non-zero exit with no usable payload is still a real failure.
-    adapter = cp.ProviderAdapter("claude", "claude", [], None, None, cp._parse_claude)
-    monkeypatch.setattr(cp.subprocess, "run",
-                        lambda *a, **k: _fake_completed(1, "", "some auth error"))
+def test_empty_completion_is_failure():
     with pytest.raises(cp.ProviderError):
-        adapter.run(None, "u", None, 5)
+        cp._parse_raw(" \n")
 
 
-def test_adapter_run_nonzero_exit_api_error_envelope_raises(monkeypatch):
-    # A valid envelope with is_error=True is a real API error, not a rescue.
-    adapter = cp.ProviderAdapter("claude", "claude", [], None, None, cp._parse_claude)
-    monkeypatch.setattr(cp.subprocess, "run",
-                        lambda *a, **k: _fake_completed(1, _claude_envelope("boom", is_error=True), ""))
-    with pytest.raises(cp.ProviderError):
-        adapter.run(None, "u", None, 5)
-
-
-def test_adapter_run_scrubs_provider_api_env(monkeypatch):
-    # A stale ANTHROPIC_API_KEY / BASE_URL (e.g. from load_dotenv) must NOT leak
-    # into the CLI subprocess — otherwise claude uses metered API, not the sub.
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-be-removed")
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.example")
+def test_pi_adapter_isolated_and_scrubs_api_env(monkeypatch, tmp_path):
+    captured = {}
+    injected = ["OPENAI_API_KEY", "GROQ_API_KEY", "HTTPS_PROXY", "https_proxy", "ALL_PROXY",
+                "NODE_OPTIONS", "NODE_PATH", "PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR", "LD_PRELOAD"]
+    for key in injected:
+        monkeypatch.setenv(key, "NONFUNCTIONAL_SYNTHETIC_VALUE")
     monkeypatch.setenv("LP_KEEP_ME", "keepme")
-    captured = {}
-
-    def fake_run(argv, **kwargs):
-        captured["env"] = kwargs.get("env")
-        return _fake_completed(0, "hi")
-
-    monkeypatch.setattr(cp.subprocess, "run", fake_run)
-    adapter = cp.ProviderAdapter("claude", "claude", [], None, None, cp._parse_raw)
-    assert adapter.run(None, "u", None, 5) == "hi"
-    env = captured["env"]
-    assert env is not None
-    assert "ANTHROPIC_API_KEY" not in env
-    assert "ANTHROPIC_BASE_URL" not in env
-    assert env.get("LP_KEEP_ME") == "keepme"  # non-provider vars are preserved
-
-
-def test_claude_adapter_lean_completion_flags(monkeypatch):
-    # Non-interactive pipeline calls must skip the user's global Claude Code hooks
-    # (C.A.S.E. git-sync) and load no tools/MCP — a lean, pure-completion engine —
-    # while keeping subscription auth. All via CLI flags, not a global config edit.
-    import json as _json
-    captured = {}
-
-    def fake_run(argv, **kwargs):
-        captured["argv"] = argv
-        return _fake_completed(0, _claude_envelope("ok"))
-
-    monkeypatch.setattr(cp.subprocess, "run", fake_run)
-    assert cp.REGISTRY["claude"].run("sys", "u", "claude-haiku-4-5-20251001", 5) == "ok"
+    def transport(argv, **kwargs):
+        captured.update(argv=argv, **kwargs)
+        return _fake_completed(0, "ok")
+    monkeypatch.setattr(cp.subprocess, "run", transport)
+    monkeypatch.chdir(tmp_path)
+    assert cp.run_freeform(cp.PROVIDER, cp.MODEL, "u", 10, "sys") == "ok"
     argv = captured["argv"]
-    assert "--settings" in argv
-    assert _json.loads(argv[argv.index("--settings") + 1]) == {"disableAllHooks": True}
-    assert "--strict-mcp-config" in argv  # no MCP tool schemas
-    # --tools must carry an explicit "" value (required variadic; a bare --tools
-    # errors "argument missing" when it lands as the final argv element).
-    assert argv[argv.index("--tools") + 1] == ""
+    assert argv[:3] == ["pi", "--print", "--provider"]
+    assert argv[argv.index("--provider") + 1] == cp.PROVIDER
+    assert argv[argv.index("--model") + 1] == cp.MODEL
+    for flag in ["--no-tools", "--no-extensions", "--no-skills", "--no-prompt-templates",
+                 "--no-context-files", "--no-session", "--no-approve", "--offline"]:
+        assert flag in argv
+    assert Path(captured["cwd"]).resolve() != tmp_path.resolve()
+    assert argv[argv.index("--system-prompt") + 1] == "sys"
+    assert captured["input"] == "u"
+    assert all(key not in captured["env"] for key in injected)
+    assert "LP_KEEP_ME" not in captured["env"]
+    assert set(captured["env"]) <= set(cp._ENV_ALLOWLIST)
 
 
-def _claude_error_envelope(result, api_error_status=None):
-    import json as _json
-    d = {"type": "result", "is_error": True, "result": result}
-    if api_error_status is not None:
-        d["api_error_status"] = api_error_status
-    return _json.dumps(d)
+def test_preflight_exact_model_and_quota_failure_blocks(monkeypatch):
+    monkeypatch.setattr(cp.shutil, "which", lambda _: "/synthetic/pi")
+    calls = []
+    def quota(argv, **kwargs):
+        calls.append(argv)
+        return _fake_completed(1, "plausible stdout", "quota PRIVATE_SYNTHETIC_SENTINEL")
+    monkeypatch.setattr(cp.subprocess, "run", quota)
+    with pytest.raises(SystemExit) as error:
+        cp.ensure_cli_ready(cp.PROVIDER, {cp.PROVIDER: ProviderConfig(enabled=True)})
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("--model") + 1] == cp.MODEL
+    assert "PRIVATE_SYNTHETIC_SENTINEL" not in str(error.value)
 
 
-def test_parse_claude_429_is_rate_limited():
-    env = _claude_error_envelope("You've hit your session limit · resets 8:50am",
-                                 api_error_status=429)
-    with pytest.raises(cp.RateLimited):
-        cp._parse_claude(env)
+@pytest.mark.parametrize("name, content", [
+    ("auth.json", '{"openai-codex":{"type":"api_key","key":"HPCS_NONFUNCTIONAL"}}'),
+    ("auth.json", '{"openai-codex":{"type":"unknown"}}'),
+    ("auth.json", '[]'),
+    ("auth.json", 'PRIVATE_SYNTHETIC_SENTINEL'),
+    ("models.json", '{"providers":{"openai-codex":{"baseUrl":"https://invalid.example"}}}'),
+    ("models.json", '{}'),
+    ("settings.json", '{}'),
+    ("SYSTEM.md", 'PRIVATE_SYNTHETIC_SENTINEL'),
+    ("APPEND_SYSTEM.md", 'PRIVATE_SYNTHETIC_SENTINEL'),
+])
+def test_unreviewed_global_routes_fail_before_transport(monkeypatch, tmp_path, name, content):
+    agent = tmp_path / ".pi/agent"
+    agent.mkdir(parents=True)
+    (agent / name).write_text(content)
+    transport = Mock()
+    monkeypatch.setattr(cp.subprocess, "run", transport)
+    with pytest.raises(cp.ProviderError) as error:
+        cp.run_freeform(cp.PROVIDER, cp.MODEL, "synthetic", 16)
+    transport.assert_not_called()
+    assert "PRIVATE_SYNTHETIC_SENTINEL" not in str(error.value)
 
 
-def test_parse_claude_session_limit_text_is_rate_limited():
-    # No api_error_status field — classify by the message text alone.
-    env = _claude_error_envelope("You've hit your session limit · resets 8:50am")
-    with pytest.raises(cp.RateLimited):
-        cp._parse_claude(env)
+def test_clean_synthetic_oauth_reaches_exact_transport(monkeypatch, tmp_path):
+    agent = tmp_path / ".pi/agent"
+    agent.mkdir(parents=True)
+    (agent / "auth.json").write_text(json.dumps({cp.PROVIDER: {
+        "type": "oauth", "access": "HPCS_NONFUNCTIONAL", "refresh": "HPCS_NONFUNCTIONAL",
+        "expires": 0,
+    }}))
+    calls = []
+    def transport(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return _fake_completed(0, "synthetic")
+    monkeypatch.setattr(cp.subprocess, "run", transport)
+    assert cp.run_freeform(cp.PROVIDER, cp.MODEL, "fixture", 16) == "synthetic"
+    assert len(calls) == 1
+    argv, kwargs = calls[0]
+    assert argv[argv.index("--provider") + 1] == cp.PROVIDER
+    assert argv[argv.index("--model") + 1] == cp.MODEL
+    assert "--system-prompt" in argv
+    assert kwargs["input"] == "fixture"
 
 
-def test_parse_claude_generic_error_stays_provider_error():
-    env = _claude_error_envelope("API Error: socket connection closed unexpectedly")
-    with pytest.raises(cp.ProviderError) as ei:
-        cp._parse_claude(env)
-    assert not isinstance(ei.value, cp.RateLimited)  # generic error, not throttling
-
-
-def test_adapter_run_session_limit_returncode0_raises_rate_limited(monkeypatch):
-    # Session limit arrives as an is_error envelope with exit 0 — must surface as
-    # RateLimited so _run_with_backoff treats it as throttling, not a hard failure.
-    env = _claude_error_envelope("You've hit your session limit", api_error_status=429)
-    adapter = cp.ProviderAdapter("claude", "claude", [], None, None, cp._parse_claude)
-    monkeypatch.setattr(cp.subprocess, "run", lambda *a, **k: _fake_completed(0, env))
-    with pytest.raises(cp.RateLimited):
-        adapter.run(None, "u", None, 5)
+def test_symlink_auth_fails_before_read_or_dispatch(monkeypatch, tmp_path):
+    agent = tmp_path / ".pi/agent"
+    agent.mkdir(parents=True)
+    (agent / "auth.json").symlink_to(tmp_path / "missing-unapproved-file")
+    transport = Mock()
+    monkeypatch.setattr(cp.subprocess, "run", transport)
+    with pytest.raises(cp.ProviderError, match="symlink"):
+        cp.run_freeform(cp.PROVIDER, cp.MODEL, "fixture", 16)
+    transport.assert_not_called()

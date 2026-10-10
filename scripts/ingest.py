@@ -33,14 +33,10 @@ def main(limit: int | None) -> None:
     state = StateManager(paths.index_dir)
     all_pending = state.pop_pending()
 
-    if limit:
-        items = all_pending[:limit]
-        for item in all_pending[limit:]:
-            state.add_pending(item)
-    else:
-        items = all_pending
+    items = all_pending[:limit] if limit else all_pending
 
     success = 0
+    failures = 0
     for item in items:
         expert_dir = paths.transcripts_dir(item.expert_id)
         expert_dir.mkdir(parents=True, exist_ok=True)
@@ -57,7 +53,6 @@ def main(limit: int | None) -> None:
                     vtt_path.unlink()
                 else:
                     click.echo(f"  SKIP (no captions): {item.title}")
-                    state.add_pending(item)
                     continue
 
             elif item.source_type == "podcast":
@@ -68,6 +63,8 @@ def main(limit: int | None) -> None:
                         if p.transcript_strategy != "skip":
                             pod_source = p
                             break
+                if pod_source and pod_source.transcript_strategy == "whisper":
+                    raise RuntimeError("Selected audio transcription is not wired; item remains pending")
                 if pod_source and pod_source.transcript_url_pattern:
                     slug = item.url.rstrip("/").split("/")[-1]
                     transcript_url = pod_source.transcript_url_pattern.replace("{slug}", slug)
@@ -95,10 +92,13 @@ def main(limit: int | None) -> None:
             click.echo(f"  OK: {item.title[:60]}")
 
         except Exception as exc:
-            click.echo(f"  FAIL: {item.title[:60]} — {exc}")
-            state.add_failed(item.source_id, "ingest_error", str(exc))
+            failures += 1
+            click.echo(f"  FAIL: {item.source_id} ({type(exc).__name__})")
+            state.add_failed(item.source_id, "ingest_error", type(exc).__name__)
 
     click.echo(f"\nIngest complete. {success}/{len(items)} downloaded.")
+    if failures:
+        raise click.ClickException(f"{failures} ingest item(s) failed; unacknowledged work remains pending")
 
 
 if __name__ == "__main__":
