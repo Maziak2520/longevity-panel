@@ -20,7 +20,7 @@ from pipeline.scout.state import StateManager
 from pipeline.extract.chunker import chunk_text, words_for_tokens
 from pipeline.extract.extractor import extract_claims_splitting
 from pipeline.extract.dedup import dedup_claims
-from pipeline.models import load_claims, append_claim
+from pipeline.models import load_claims
 
 CONFIG_DIR = Path(__file__).parent.parent / "config"
 
@@ -49,6 +49,7 @@ def main(limit: int | None) -> None:
     downloaded = json.loads(paths.downloaded_file.read_text()) if paths.downloaded_file.exists() else {}
 
     success = 0
+    failures = 0
     for source_id in unextracted:
         meta = downloaded.get(source_id, {})
         expert_id = meta.get("expert_id")
@@ -59,15 +60,14 @@ def main(limit: int | None) -> None:
         txt_file = paths.transcripts_dir(expert_id) / f"{source_id}.txt"
         meta_file = paths.transcripts_dir(expert_id) / f"{source_id}.meta.json"
 
-        if not txt_file.exists():
-            continue
-
-        transcript = txt_file.read_text()
-        source_meta = json.loads(meta_file.read_text()) if meta_file.exists() else {}
-        chunks = chunk_text(transcript, config.extraction.chunk_size_tokens, config.extraction.chunk_overlap_tokens)
-
-        all_new_claims = []
         try:
+            transcript = txt_file.read_text()
+            if not transcript.strip():
+                raise ValueError("Empty transcript")
+            source_meta = json.loads(meta_file.read_text()) if meta_file.exists() else {}
+            chunks = chunk_text(transcript, config.extraction.chunk_size_tokens, config.extraction.chunk_overlap_tokens)
+
+            all_new_claims = []
             for chunk_idx, chunk in enumerate(chunks):
                 claims = extract_claims_splitting(
                     chunk=chunk,
@@ -85,27 +85,31 @@ def main(limit: int | None) -> None:
                     min_split_words=config.extraction.min_split_words,
                 )
                 all_new_claims.extend(claims)
+
+            claims_file = paths.claims_file(expert_id)
+            lock_file = paths.claims_lock(expert_id)
+            with FileLock(str(lock_file)):
+                existing = load_claims(claims_file)
+                combined = dedup_claims(existing + all_new_claims)
+                content = "".join(c.model_dump_json() + "\n" for c in combined)
+                tmp = claims_file.with_suffix(".jsonl.tmp")
+                tmp.write_text(content)
+                tmp.rename(claims_file)
+
+            state.mark_extracted(source_id)
+            state.clear_failed(source_id)
         except Exception as exc:
-            click.echo(f"  FAIL: {source_id} — {exc}")
-            state.add_failed(source_id, "extract_error", str(exc))
+            failures += 1
+            click.echo(f"  FAIL: {source_id} ({type(exc).__name__})")
+            state.add_failed(source_id, "extract_error", type(exc).__name__)
             continue
 
-        claims_file = paths.claims_file(expert_id)
-        lock_file = paths.claims_lock(expert_id)
-        with FileLock(str(lock_file)):
-            existing = load_claims(claims_file)
-            combined = dedup_claims(existing + all_new_claims)
-            content = "".join(c.model_dump_json() + "\n" for c in combined)
-            tmp = claims_file.with_suffix(".jsonl.tmp")
-            tmp.write_text(content)
-            tmp.rename(claims_file)
-
-        state.mark_extracted(source_id)
-        state.clear_failed(source_id)
         success += 1
         click.echo(f"  OK: {source_id} — {len(all_new_claims)} claim(s)")
 
     click.echo(f"\nExtract complete. {success}/{len(unextracted)} transcripts processed.")
+    if failures:
+        raise click.ClickException(f"{failures} extraction item(s) failed; unextracted work remains retryable")
 
 
 if __name__ == "__main__":

@@ -38,9 +38,18 @@ this phase's active dispatch policy.
   preserves pending work and never substitutes website scraping. Caption and
   configured website ingestion remain available. Ingest errors and selfcheck
   provider failures return nonzero without raw failure payloads.
+- Extraction records failure types, not provider payloads, and returns nonzero
+  after finishing independent items. Missing, empty or unreadable eligible
+  transcripts and corrupt metadata remain unextracted and retryable. Successful
+  retries clear failures; replay after a durable claim write deduplicates claim IDs.
 - Builds stop with a nonzero exit on compilation failure, without publication or
   raw exception payloads. Previously written successful topic files may remain;
-  their unsaved fingerprints force a retry.
+  their unsaved fingerprints force a retry. Topic fingerprints include citations
+  and claim content but exclude `extracted_at`. The expanded fingerprint format
+  invalidates old cached hashes on the next authorized build.
+- Generated raw-corpus paths resolve from `.claude/skills/health-panel/` through
+  `../../../Claims/` and `../../../Transcripts/`. Local generation does not imply
+  corpus publication or availability in a published checkout.
 - Automatic publication is disabled for **all** builds, including when `--no-push`
   is omitted. Without an explicit `target_ref`, the standalone helper only previews
   scoped paths using `git add --dry-run`; it neither stages, commits nor pushes.

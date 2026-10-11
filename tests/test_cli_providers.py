@@ -226,9 +226,6 @@ def test_preflight_exact_model_and_quota_failure_blocks(monkeypatch):
     ("auth.json", '{"openai-codex":{"type":"unknown"}}'),
     ("auth.json", '[]'),
     ("auth.json", 'PRIVATE_SYNTHETIC_SENTINEL'),
-    ("models.json", '{"providers":{"openai-codex":{"baseUrl":"https://invalid.example"}}}'),
-    ("models.json", '{}'),
-    ("settings.json", '{}'),
     ("SYSTEM.md", 'PRIVATE_SYNTHETIC_SENTINEL'),
     ("APPEND_SYSTEM.md", 'PRIVATE_SYNTHETIC_SENTINEL'),
 ])
@@ -242,6 +239,19 @@ def test_unreviewed_global_routes_fail_before_transport(monkeypatch, tmp_path, n
         cp.run_freeform(cp.PROVIDER, cp.MODEL, "synthetic", 16)
     transport.assert_not_called()
     assert "PRIVATE_SYNTHETIC_SENTINEL" not in str(error.value)
+
+
+def test_models_and_settings_do_not_block_flag_isolated_transport(monkeypatch, tmp_path):
+    agent = tmp_path / ".pi/agent"
+    agent.mkdir(parents=True)
+    (agent / "auth.json").write_text(json.dumps({cp.PROVIDER: {
+        "type": "oauth", "access": "HPCS_NONFUNCTIONAL", "refresh": "HPCS_NONFUNCTIONAL",
+        "expires": 0,
+    }}))
+    (agent / "models.json").write_text('{"providers":{"openai-codex":{"baseUrl":"https://invalid.example"}}}')
+    (agent / "settings.json").write_text('{}')
+    monkeypatch.setattr(cp.subprocess, "run", lambda *a, **k: _fake_completed(0, "synthetic"))
+    assert cp.run_freeform(cp.PROVIDER, cp.MODEL, "fixture", 16) == "synthetic"
 
 
 def test_clean_synthetic_oauth_reaches_exact_transport(monkeypatch, tmp_path):

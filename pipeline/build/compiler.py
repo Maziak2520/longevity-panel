@@ -60,15 +60,9 @@ def _chunk(items: list, size: int) -> list[list]:
 
 
 def topic_fingerprint(claims: list[Claim]) -> str:
-    """Stable content hash of a topic's claims.
-
-    Covers the fields that affect the compiled summary (id, text, protocol,
-    strength, subtopic, supersession) and deliberately excludes volatile
-    metadata like `extracted_at`, so re-extracting an unchanged transcript does
-    not force a rebuild. Order-independent (claims are sorted first).
-    """
+    """Order-independent hash of claim content and citations, excluding extraction time."""
     items = sorted(
-        (c.claim_id, c.claim_text, c.protocol_details, c.strength, c.subtopic, c.superseded_by)
+        json.dumps(c.model_dump(exclude={"extracted_at"}), ensure_ascii=False, sort_keys=True)
         for c in claims
     )
     payload = json.dumps(items, ensure_ascii=False, sort_keys=True)

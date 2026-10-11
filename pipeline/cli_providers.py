@@ -73,10 +73,10 @@ def _validate_agent_config() -> None:
     agent = Path.home() / ".pi/agent"
     if any(p.is_symlink() for p in (agent, *agent.parents)):
         raise ProviderError("Unverified Pi configuration symlink")
-    for name in ("models.json", "settings.json", "SYSTEM.md", "APPEND_SYSTEM.md"):
+    for name in ("SYSTEM.md", "APPEND_SYSTEM.md"):
         path = agent / name
         if path.exists() or path.is_symlink():
-            raise ProviderError("Unreviewed global Pi configuration; completion refused")
+            raise ProviderError("Unreviewed global Pi prompt configuration; completion refused")
     auth = agent / "auth.json"
     if auth.is_symlink():
         raise ProviderError("Unverified Pi credential symlink")
