@@ -2,7 +2,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class YoutubeSource(BaseModel):
@@ -66,7 +66,14 @@ class ProviderConfig(BaseModel):
 
 class ApiConfig(BaseModel):
     cli_timeout_s: int = 180
-    extract_limit: int | None
+    # Max transcripts per extract run; null means the whole backlog.
+    extract_limit: int | None = 30
+    # Abort the extract run after this many consecutive RateLimited transcripts.
+    max_consecutive_rate_limits: int = Field(default=3, ge=1)
+    # Wall-clock budget for one extract run; 0 disables. Keep it below the cron timeout.
+    extract_deadline_minutes: float = Field(default=150, ge=0)
+    # Provider-level attempts per CLI call when rate-limited (backoff 30s, 60s, ...).
+    rate_limit_retries: int = Field(default=2, ge=1)
 
 
 class AppConfig(BaseModel):
