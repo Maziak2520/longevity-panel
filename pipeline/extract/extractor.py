@@ -5,6 +5,7 @@ from instructor.core import IncompleteOutputException
 from pydantic import BaseModel
 from tenacity import retry, retry_if_not_exception_type, stop_after_attempt, wait_exponential
 
+from pipeline.cli_providers import DeadlineExceeded, RateLimited
 from pipeline.models import Claim, make_claim_id
 from pipeline.llm import structured_extract
 
@@ -43,11 +44,18 @@ class ExtractionResponse(BaseModel):
 
 # Truncated output (IncompleteOutputException) is deterministic — retrying the
 # identical request cannot succeed, so it is excluded from retries and handled
-# by extract_claims_splitting instead.
+# by extract_claims_splitting instead. RateLimited already went through the
+# provider's own backoff (cli_providers._run_with_backoff); retrying it here
+# multiplied that backoff and kept a rate-limited run alive for days. It is
+# surfaced immediately so scripts/extract.py can count it for its circuit
+# breaker. DeadlineExceeded means the run is out of time, so never retry it.
+NON_RETRYABLE = (IncompleteOutputException, RateLimited, DeadlineExceeded)
+
+
 @retry(
     stop=stop_after_attempt(3),
     wait=wait_exponential(multiplier=1, min=2, max=60),
-    retry=retry_if_not_exception_type(IncompleteOutputException),
+    retry=retry_if_not_exception_type(NON_RETRYABLE),
     reraise=True,
 )
 def extract_claims_from_chunk(

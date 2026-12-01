@@ -32,4 +32,11 @@ providers:
 api:
   # Retain the existing timeout for large topic reduces.
   cli_timeout_s: 600
-  extract_limit: null
+  # Bounded weekly batch; the rest of the backlog stays queued for the next run.
+  extract_limit: 30
+  # Stop the run (exit 75) after N consecutive transcripts fail RateLimited.
+  max_consecutive_rate_limits: 3
+  # Stop the run (exit 76) after this many minutes; below the 180m cron timeout.
+  extract_deadline_minutes: 150
+  # Provider-level attempts per call when rate-limited (30s backoff between).
+  rate_limit_retries: 2

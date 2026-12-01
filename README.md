@@ -92,3 +92,23 @@ remain separate implementation/review gates, not successful no-ops.
 
 Local synthetic regression check:
 `PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest tests.test_runtime_contract`.
+
+## Extract run bounds
+
+`scripts/extract.py` cannot be kept alive for days by a rate-limited provider:
+
+- **Circuit breaker:** after `api.max_consecutive_rate_limits` (default 3)
+  consecutive transcripts fail `RateLimited`, the run stops with exit **75** and
+  an `ABORT extract: rate-limit circuit breaker open ...` line. A successful or
+  non-rate-limit result resets the count. Override with
+  `--max-consecutive-rate-limits N` or `HEALTH_PANEL_MAX_CONSECUTIVE_RATE_LIMITS`.
+- **Deadline:** the run stops with exit **76** (`ABORT extract: deadline ...`)
+  once `api.extract_deadline_minutes` (default 150, below the 180m cron timeout)
+  have passed. Every CLI call's timeout is clamped to the remaining time and no
+  backoff sleep runs past it. Override with `--deadline-minutes M` or
+  `HEALTH_PANEL_EXTRACT_DEADLINE_MINUTES`; `0` disables.
+- **No stacked retries:** tenacity in `extract_claims_from_chunk` no longer
+  retries `RateLimited` or `DeadlineExceeded`; the provider's own backoff
+  (`api.rate_limit_retries`, default 2 attempts, 30s apart) is the only one.
+- **Batch size:** `api.extract_limit` defaults to 30 transcripts per run
+  (`--limit` / `HEALTH_PANEL_EXTRACT_LIMIT`). Unprocessed work stays queued.

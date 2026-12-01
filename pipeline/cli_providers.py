@@ -22,8 +22,8 @@ from pydantic import BaseModel, ValidationError
 log = logging.getLogger("pipeline.cli")
 T = TypeVar("T", bound=BaseModel)
 
-_SETTINGS = {"timeout_s": 180, "max_retries": 3}
-_MAX_RATE_RETRIES = 4
+_SETTINGS = {"timeout_s": 180, "max_retries": 3, "rate_retries": 4, "deadline": None}
+_MAX_RATE_RETRIES = 4  # default provider-level attempts; see configure(rate_retries=)
 PROVIDER = "openai-codex"
 MODEL = "gpt-6.1-sol"
 MODEL_ID = f"cli/{PROVIDER}:{MODEL}"
@@ -40,11 +40,28 @@ class RateLimited(ProviderError):
     """CLI reported a usage/rate limit — retry after backoff."""
 
 
-def configure(timeout_s: int | None = None, max_retries: int | None = None) -> None:
+class DeadlineExceeded(ProviderError):
+    """The run's overall wall-clock deadline passed; no further CLI calls."""
+
+
+def configure(timeout_s: int | None = None, max_retries: int | None = None,
+              rate_retries: int | None = None) -> None:
     if timeout_s is not None:
         _SETTINGS["timeout_s"] = int(timeout_s)
     if max_retries is not None:
         _SETTINGS["max_retries"] = int(max_retries)
+    if rate_retries is not None:
+        _SETTINGS["rate_retries"] = max(1, int(rate_retries))
+
+
+def set_deadline(deadline: float | None) -> None:
+    """Set (or clear) a time.monotonic() deadline that bounds every CLI call."""
+    _SETTINGS["deadline"] = deadline
+
+
+def _remaining() -> float | None:
+    deadline = _SETTINGS["deadline"]
+    return None if deadline is None else deadline - time.monotonic()
 
 
 def parse_model_id(model_id: str) -> tuple[str, str | None]:
@@ -158,17 +175,32 @@ def _adapter(provider: str, model: str | None) -> ProviderAdapter:
 
 def _run_with_backoff(adapter: ProviderAdapter, system: str | None,
                       user: str, model: str | None) -> str:
-    timeout = _SETTINGS["timeout_s"]
+    attempts = _SETTINGS["rate_retries"]
     delay = 30
-    for i in range(_MAX_RATE_RETRIES):
+    for i in range(attempts):
+        timeout = _SETTINGS["timeout_s"]
+        remaining = _remaining()
+        if remaining is not None:
+            if remaining <= 0:
+                raise DeadlineExceeded(f"{adapter.name}: run deadline passed")
+            timeout = max(1, min(timeout, int(remaining)))
         try:
             return adapter.run(system, user, model, timeout)
         except RateLimited:
-            if i == _MAX_RATE_RETRIES - 1:
+            if i == attempts - 1:
+                raise
+            remaining = _remaining()
+            if remaining is not None and remaining <= delay:
+                # Sleeping would overrun the run deadline; surface the limit now.
                 raise
             log.warning("%s rate-limited; backing off %ss", adapter.name, delay)
             time.sleep(delay)
             delay = min(delay * 2, 600)
+        except ProviderError as exc:
+            remaining = _remaining()
+            if remaining is not None and remaining <= 0:
+                raise DeadlineExceeded(f"{adapter.name}: run deadline passed") from exc
+            raise
     raise ProviderError(f"{adapter.name}: rate-limit retries exhausted")
 
 

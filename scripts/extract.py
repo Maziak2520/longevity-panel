@@ -3,6 +3,7 @@
 from __future__ import annotations
 import json
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -24,18 +25,63 @@ from pipeline.models import load_claims
 
 CONFIG_DIR = Path(__file__).parent.parent / "config"
 
+# Distinct nonzero exits so cron logs and wrappers can tell why a run stopped.
+EXIT_RATE_LIMIT_BREAKER = 75  # EX_TEMPFAIL: provider keeps rate-limiting; retry later
+EXIT_DEADLINE = 76            # run's wall-clock budget spent; backlog stays queued
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _is_rate_limited(exc: BaseException | None) -> bool:
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, cli_providers.RateLimited):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _abort(code: int, message: str) -> None:
+    click.echo(message)
+    raise SystemExit(code)
+
 
 @click.command()
-@click.option("--limit", default=None, type=int, help="Max transcripts to process")
-def main(limit: int | None) -> None:
+@click.option("--limit", default=None, type=int, envvar="HEALTH_PANEL_EXTRACT_LIMIT",
+              help="Max transcripts to process (default: api.extract_limit)")
+@click.option("--max-consecutive-rate-limits", "max_rate_limits", default=None,
+              type=click.IntRange(min=1), envvar="HEALTH_PANEL_MAX_CONSECUTIVE_RATE_LIMITS",
+              help="Abort after N consecutive RateLimited transcripts (default: api.max_consecutive_rate_limits)")
+@click.option("--deadline-minutes", default=None, type=click.FloatRange(min=0),
+              envvar="HEALTH_PANEL_EXTRACT_DEADLINE_MINUTES",
+              help="Abort the run after this many minutes; 0 disables (default: api.extract_deadline_minutes)")
+def main(limit: int | None, max_rate_limits: int | None, deadline_minutes: float | None) -> None:
+    started = _now()
     config = load_config(CONFIG_DIR)
     extract_limit = limit or config.api.extract_limit
+    max_rate_limits = max_rate_limits or config.api.max_consecutive_rate_limits
+    if deadline_minutes is None:
+        deadline_minutes = config.api.extract_deadline_minutes
+    deadline = started + deadline_minutes * 60 if deadline_minutes else None
+    cli_providers.set_deadline(deadline)
+    try:
+        _run(config, extract_limit, max_rate_limits, deadline, deadline_minutes)
+    finally:
+        cli_providers.set_deadline(None)
+
+
+def _run(config, extract_limit: int | None, max_rate_limits: int,
+         deadline: float | None, deadline_minutes: float) -> None:
     paths = AppPaths(
         knowledge_store=resolve_path(config.paths.knowledge_store),
         skill_output=resolve_path(config.paths.skill_output),
     )
     startup_check(paths)
-    cli_providers.configure(config.api.cli_timeout_s, config.extraction.max_retries)
+    cli_providers.configure(config.api.cli_timeout_s, config.extraction.max_retries,
+                            config.api.rate_limit_retries)
     for provider in cli_providers.providers_for([config.extraction.model]):
         cli_providers.ensure_cli_ready(provider, config.providers)
     state = StateManager(paths.index_dir)
@@ -50,7 +96,13 @@ def main(limit: int | None) -> None:
 
     success = 0
     failures = 0
-    for source_id in unextracted:
+    consecutive_rate_limits = 0
+    for position, source_id in enumerate(unextracted):
+        if deadline is not None and _now() >= deadline:
+            _abort(EXIT_DEADLINE,
+                   f"ABORT extract: deadline of {deadline_minutes:g} min reached; "
+                   f"{success} OK, {failures} failed, {len(unextracted) - position} "
+                   f"transcript(s) left queued for the next run (exit {EXIT_DEADLINE})")
         meta = downloaded.get(source_id, {})
         expert_id = meta.get("expert_id")
         if not expert_id or expert_id not in expert_map:
@@ -98,12 +150,31 @@ def main(limit: int | None) -> None:
 
             state.mark_extracted(source_id)
             state.clear_failed(source_id)
+        except cli_providers.DeadlineExceeded:
+            # Out of time mid-transcript: not this item's fault, leave it unmarked.
+            _abort(EXIT_DEADLINE,
+                   f"ABORT extract: deadline of {deadline_minutes:g} min reached during "
+                   f"{source_id}; {success} OK, {failures} failed, "
+                   f"{len(unextracted) - position} transcript(s) left queued for the next run "
+                   f"(exit {EXIT_DEADLINE})")
         except Exception as exc:
             failures += 1
             click.echo(f"  FAIL: {source_id} ({type(exc).__name__})")
             state.add_failed(source_id, "extract_error", type(exc).__name__)
+            if _is_rate_limited(exc):
+                consecutive_rate_limits += 1
+                if consecutive_rate_limits >= max_rate_limits:
+                    _abort(EXIT_RATE_LIMIT_BREAKER,
+                           f"ABORT extract: rate-limit circuit breaker open after "
+                           f"{consecutive_rate_limits} consecutive RateLimited transcript(s); "
+                           f"{success} OK, {failures} failed, "
+                           f"{len(unextracted) - position - 1} transcript(s) not attempted, "
+                           f"all unextracted work stays queued (exit {EXIT_RATE_LIMIT_BREAKER})")
+            else:
+                consecutive_rate_limits = 0
             continue
 
+        consecutive_rate_limits = 0
         success += 1
         click.echo(f"  OK: {source_id} — {len(all_new_claims)} claim(s)")
 
