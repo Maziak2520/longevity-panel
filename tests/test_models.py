@@ -1,7 +1,4 @@
-import pytest
-import json
-from pathlib import Path
-from pipeline.models import Claim, make_claim_id, load_claims, append_claim
+from pipeline.models import Claim, append_claim, load_claims, make_claim_id
 
 
 def make_sample_claim(**overrides) -> Claim:

@@ -1,8 +1,9 @@
 from __future__ import annotations
+
 from pipeline.config import Expert
 from pipeline.ingest.filter import matches_topics
 from pipeline.ingest.youtube import list_channel_videos
-from pipeline.scout.state import StateManager, PendingItem
+from pipeline.scout.state import PendingItem, StateManager
 
 
 def scan_expert(expert: Expert, state: StateManager, keywords: list[str]) -> int:

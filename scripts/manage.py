@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Manage: add/remove/list panel experts, retry failed items."""
 from __future__ import annotations
+
 import sys
 from pathlib import Path
 
@@ -76,7 +77,7 @@ def retry_failed(source_id: str | None) -> None:
     failed items, so clearing is the only way to get them retried.
     """
     from pipeline.config import load_config
-    from pipeline.paths import resolve_path, AppPaths, startup_check
+    from pipeline.paths import AppPaths, resolve_path, startup_check
     from pipeline.scout.state import StateManager
 
     config = load_config(CONFIG_DIR)

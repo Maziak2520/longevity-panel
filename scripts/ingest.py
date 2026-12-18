@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Ingest: download transcripts for all pending items."""
 from __future__ import annotations
+
 import json
 import sys
 from pathlib import Path
@@ -13,10 +14,10 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from pipeline.config import load_config
-from pipeline.paths import resolve_path, AppPaths, startup_check
-from pipeline.scout.state import StateManager
-from pipeline.ingest.youtube import download_captions, clean_vtt
 from pipeline.ingest.podcast import scrape_transcript
+from pipeline.ingest.youtube import clean_vtt, download_captions
+from pipeline.paths import AppPaths, resolve_path, startup_check
+from pipeline.scout.state import StateManager
 
 CONFIG_DIR = Path(__file__).parent.parent / "config"
 

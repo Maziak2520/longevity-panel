@@ -1,15 +1,16 @@
+from unittest.mock import MagicMock, patch
+
 import pytest
-from pathlib import Path
-from unittest.mock import patch, MagicMock, call
+
 from pipeline.build.compiler import (
-    group_claims_by_topic,
-    meets_build_threshold,
-    compile_topic_markdown,
     _chunk,
-    topic_fingerprint,
-    should_rebuild,
+    compile_topic_markdown,
+    group_claims_by_topic,
     load_build_state,
+    meets_build_threshold,
     save_build_state,
+    should_rebuild,
+    topic_fingerprint,
 )
 from pipeline.models import Claim
 

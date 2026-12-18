@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Full pipeline: scout → ingest → extract → build."""
 from __future__ import annotations
+
 import subprocess
 import sys
 from pathlib import Path

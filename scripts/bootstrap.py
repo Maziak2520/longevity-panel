@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bootstrap: verify required tools are installed, install if missing."""
 from __future__ import annotations
+
 import shutil
 import subprocess
 import sys

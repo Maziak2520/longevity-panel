@@ -1,6 +1,4 @@
-import pytest
-from pathlib import Path
-from pipeline.config import load_config, AppConfig, Expert, PodcastSource
+from pipeline.config import AppConfig, load_config
 
 
 def test_load_config_returns_app_config(tmp_path):

@@ -1,7 +1,10 @@
-import pytest
 from types import SimpleNamespace
-from pathlib import Path
-from pipeline.build.skill_writer import write_skill_md, collect_topic_summaries, TopicSummary
+
+from pipeline.build.skill_writer import (
+    TopicSummary,
+    collect_topic_summaries,
+    write_skill_md,
+)
 
 
 def test_write_skill_md_creates_file(tmp_path):

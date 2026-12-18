@@ -1,6 +1,4 @@
-import pytest
-from pathlib import Path
-from pipeline.scout.state import StateManager, PendingItem
+from pipeline.scout.state import PendingItem, StateManager
 
 
 def test_mark_downloaded_and_check(tmp_path):

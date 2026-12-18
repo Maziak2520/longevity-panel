@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build: compile skill from all claims."""
 from __future__ import annotations
+
 import sys
 from datetime import date
 from pathlib import Path
@@ -13,20 +14,24 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from pipeline import cli_providers
-from pipeline.config import load_config
-from pipeline.paths import resolve_path, AppPaths, startup_check
-from pipeline.models import load_claims
 from pipeline.build.compiler import (
-    group_claims_by_topic,
-    meets_build_threshold,
     compile_topic_markdown,
-    topic_fingerprint,
-    should_rebuild,
+    group_claims_by_topic,
     load_build_state,
+    meets_build_threshold,
     save_build_state,
+    should_rebuild,
+    topic_fingerprint,
 )
-from pipeline.build.skill_writer import write_skill_md, collect_topic_summaries, TopicSummary
 from pipeline.build.git_publisher import git_publish
+from pipeline.build.skill_writer import (
+    TopicSummary,
+    collect_topic_summaries,
+    write_skill_md,
+)
+from pipeline.config import load_config
+from pipeline.models import load_claims
+from pipeline.paths import AppPaths, resolve_path, startup_check
 
 CONFIG_DIR = Path(__file__).parent.parent / "config"
 

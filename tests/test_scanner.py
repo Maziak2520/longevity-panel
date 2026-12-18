@@ -1,9 +1,8 @@
-import pytest
-from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
+
+from pipeline.config import Expert, ExpertSources, YoutubeSource
 from pipeline.scout.scanner import scan_expert
-from pipeline.scout.state import StateManager, PendingItem
-from pipeline.config import Expert, YoutubeSource, ExpertSources
+from pipeline.scout.state import StateManager
 
 
 def make_expert(filter_topics=True):
