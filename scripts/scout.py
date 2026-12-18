@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Scout: check for new content from all active experts."""
 from __future__ import annotations
+
 import json
 import sys
 from datetime import datetime, timezone
@@ -14,7 +15,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from pipeline.config import load_config
-from pipeline.paths import resolve_path, AppPaths, startup_check
+from pipeline.paths import AppPaths, resolve_path, startup_check
 from pipeline.scout.scanner import scan_expert
 from pipeline.scout.state import StateManager
 

@@ -1,7 +1,7 @@
-import pytest
 from pathlib import Path
-from unittest.mock import patch, MagicMock
-from pipeline.ingest.podcast import parse_rss_episodes, scrape_transcript, EpisodeMeta
+from unittest.mock import MagicMock, patch
+
+from pipeline.ingest.podcast import parse_rss_episodes, scrape_transcript
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

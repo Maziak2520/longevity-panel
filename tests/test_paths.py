@@ -1,7 +1,4 @@
-import os
-import pytest
-from pathlib import Path
-from pipeline.paths import resolve_path, AppPaths, startup_check
+from pipeline.paths import AppPaths, resolve_path, startup_check
 
 
 def test_resolve_path_expands_home():

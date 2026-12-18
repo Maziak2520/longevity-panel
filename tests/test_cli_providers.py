@@ -1,4 +1,5 @@
 import pytest
+
 from pipeline import cli_providers as cp
 
 
@@ -16,8 +17,8 @@ def test_parse_model_id_rejects_non_cli():
         cp.parse_model_id("openai/gpt-5.6-luna")
 
 
-from pydantic import BaseModel
 from instructor.core import IncompleteOutputException
+from pydantic import BaseModel
 
 
 class _Item(BaseModel):

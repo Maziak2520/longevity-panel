@@ -1,6 +1,11 @@
-import pytest
 from unittest.mock import MagicMock, patch
-from pipeline.extract.extractor import extract_claims_from_chunk, EXTRACTION_SYSTEM_PROMPT
+
+import pytest
+
+from pipeline.extract.extractor import (
+    EXTRACTION_SYSTEM_PROMPT,
+    extract_claims_from_chunk,
+)
 from pipeline.models import Claim
 
 VALID_TOPICS = ["sleep", "nutrition", "supplements", "longevity", "exercise",
@@ -90,6 +95,7 @@ def _kwargs(chunk="I aim for eight hours every night.", chunk_index=0):
 
 def test_truncated_chunk_splits_and_merges():
     from instructor.core import IncompleteOutputException
+
     from pipeline.extract.extractor import extract_claims_splitting
 
     long_chunk = " ".join(f"word{i}" for i in range(400))
@@ -112,6 +118,7 @@ def test_truncated_chunk_splits_and_merges():
 
 def test_truncation_below_min_split_raises_without_retry():
     from instructor.core import IncompleteOutputException
+
     from pipeline.extract.extractor import extract_claims_splitting
 
     mock = MagicMock(side_effect=IncompleteOutputException())
@@ -128,6 +135,7 @@ def test_truncation_below_min_split_raises_without_retry():
 
 def test_nested_splitting_produces_unique_claim_ids():
     from instructor.core import IncompleteOutputException
+
     from pipeline.extract.extractor import extract_claims_splitting
 
     long_chunk = " ".join(f"word{i}" for i in range(800))

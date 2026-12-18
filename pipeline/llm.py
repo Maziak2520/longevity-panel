@@ -5,6 +5,7 @@ pipeline.cli_providers. Signatures are unchanged so extractor.py / compiler.py /
 scripts are untouched.
 """
 from __future__ import annotations
+
 from typing import TypeVar
 
 from pydantic import BaseModel

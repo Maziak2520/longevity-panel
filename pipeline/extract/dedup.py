@@ -1,5 +1,7 @@
 from __future__ import annotations
+
 import hashlib
+
 from pipeline.models import Claim
 
 

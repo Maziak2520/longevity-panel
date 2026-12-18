@@ -1,6 +1,8 @@
 import subprocess
 from pathlib import Path
+
 import pytest
+
 from pipeline.build.git_publisher import git_publish
 
 

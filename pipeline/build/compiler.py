@@ -1,10 +1,11 @@
 from __future__ import annotations
+
 import hashlib
 import json
 from pathlib import Path
 
-from pipeline.models import Claim
 from pipeline.llm import complete_text
+from pipeline.models import Claim
 
 BUILD_PROMPT_TEMPLATE = """You are compiling a longevity knowledge reference from expert claims.
 

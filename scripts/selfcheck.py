@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Smoke-test each enabled CLI provider with one text + one structured call."""
 from __future__ import annotations
+
 import sys
 from pathlib import Path
 
@@ -8,8 +9,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from pydantic import BaseModel
 
-from pipeline.config import load_config
 from pipeline import cli_providers
+from pipeline.config import load_config
 
 CONFIG_DIR = Path(__file__).parent.parent / "config"
 

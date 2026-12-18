@@ -1,7 +1,7 @@
-import pytest
 from pathlib import Path
-from unittest.mock import patch, MagicMock
-from pipeline.ingest.youtube import clean_vtt, list_channel_videos, VideoMeta
+from unittest.mock import MagicMock, patch
+
+from pipeline.ingest.youtube import clean_vtt, list_channel_videos
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
